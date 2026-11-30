@@ -229,6 +229,19 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swiper@11/swiper-bundle.min.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/intl-tel-input@24.6.0/build/css/intlTelInput.css">
 <link rel="stylesheet" href="{{ asset('assets/css/events-detail.css') }}?v={{ $evDetailCssVer }}">
+<style>
+.ev-stake-banner {
+    display: flex; align-items: flex-start; gap: .75rem;
+    background: linear-gradient(135deg, #1a2540 0%, #273572 100%);
+    color: #fff; border-radius: 12px; padding: 1rem 1.1rem;
+    margin-bottom: 1.25rem;
+}
+.ev-stake-banner-icon { font-size: 1.4rem; flex-shrink: 0; margin-top: .1rem; }
+.ev-stake-banner-body { flex: 1; }
+.ev-stake-banner-body strong { display: block; font-size: .95rem; margin-bottom: .15rem; }
+.ev-stake-banner-value { font-size: .9rem; color: #c8d0f0; }
+.ev-stake-banner-hint { font-size: .78rem; color: #8fa0c8; margin: .4rem 0 0; }
+</style>
 @endpush
 
 @section('content')
@@ -760,9 +773,24 @@
                     </div>
                     @endif
 
+                    {{-- STAKE discount banner --}}
+                    @if (!empty($stakeDiscount))
+                    <div class="ev-stake-banner" id="stakeBanner">
+                        <div class="ev-stake-banner-icon">⚡</div>
+                        <div class="ev-stake-banner-body">
+                            <strong>{{ number_format($stakeDiscount['points']) }} STAKE points applied</strong>
+                            <span class="ev-stake-banner-value">— ${{ number_format($stakeDiscount['dollar_value'], 2) }} off your ticket</span>
+                            <p class="ev-stake-banner-hint">Your points will be deducted once registration is complete.</p>
+                        </div>
+                    </div>
+                    @endif
+
                     <form method="POST" action="{{ $slug ? route('events.register', $slug) : '#' }}"
                           id="registrationForm" novalidate>
                         @csrf
+                        @if (!empty($stakeDiscount))
+                        <input type="hidden" name="stake_token" value="{{ $stakeDiscount['token'] }}">
+                        @endif
 
                         {{-- Ticket selector --}}
                         <div class="ev-tk-list" id="tkList">
@@ -1067,10 +1095,11 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
 (function ($) {
     'use strict';
 
-    const PREVIEW_URL = '{{ $slug ? route('events.preview-coupon', $slug) : '' }}';
-    const CSRF        = '{{ csrf_token() }}';
-    const ALLOW_MULTI = {{ $allowMultipleGuests ? 'true' : 'false' }};
-    const MAX_GUESTS  = {{ (int) $maxGuestsPerRegistration }};
+    const PREVIEW_URL   = '{{ $slug ? route('events.preview-coupon', $slug) : '' }}';
+    const CSRF          = '{{ csrf_token() }}';
+    const ALLOW_MULTI   = {{ $allowMultipleGuests ? 'true' : 'false' }};
+    const MAX_GUESTS    = {{ (int) $maxGuestsPerRegistration }};
+    const STAKE_DISCOUNT = {{ !empty($stakeDiscount) ? (float) $stakeDiscount['dollar_value'] : 0 }};
     var lastCouponUnitAmount = null;
 
     function guestCount() {
@@ -1084,7 +1113,7 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
     }
 
     function totalTicketPrice() {
-        return unitTicketPrice() * guestCount();
+        return Math.max(0, unitTicketPrice() * guestCount() - STAKE_DISCOUNT);
     }
 
     // ── Custom ticket-selector UI ─────────────────────────────────────────────
@@ -1113,11 +1142,12 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
         var unit = lastCouponUnitAmount;
         var $prev = $('#couponPricePrev');
         if ($prev.is(':visible')) {
+            var couponTotal = Math.max(0, unit * count - STAKE_DISCOUNT);
             // Keep the applied coupon; recompute total for current guest count.
-            $prev.html('<strong>$' + (unit * count).toFixed(2) + '</strong>' +
+            $prev.html('<strong>$' + couponTotal.toFixed(2) + '</strong>' +
                 (count > 1 ? ' <span style="color:var(--t2)">· ' + count + ' guests</span>' : ''));
         }
-        updateSubmitLabel('Pay $' + (unit * count).toFixed(0) + ' & register');
+        updateSubmitLabel('Pay $' + Math.max(0, unit * count - STAKE_DISCOUNT).toFixed(0) + ' & register');
     }
 
     function reindexGuests() {
@@ -1333,7 +1363,7 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
     }
 
     function togglePayment() {
-        var price = unitTicketPrice();
+        var price = totalTicketPrice();
         var paid  = price > 0;
         $payFields.toggleClass('ev-is-hidden', !paid);
         $reqPay.val(paid ? '1' : '0');
@@ -1517,13 +1547,14 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
                     $('#couponStatus').text(label).addClass('ok').removeClass('err');
 
                     if (final !== null) {
+                        var couponTotal = Math.max(0, final * count - STAKE_DISCOUNT);
                         var html = '';
                         if (original !== null) html += '<s style="color:var(--t3)">$' + (original * count).toFixed(2) + '</s> → ';
-                        html += '<strong>$' + (final * count).toFixed(2) + '</strong>';
-                        if (discount !== null) html += ' <span style="color:var(--t2)">(saving $' + (discount * count).toFixed(2) + ')</span>';
+                        html += '<strong>$' + couponTotal.toFixed(2) + '</strong>';
+                        if (discount !== null) html += ' <span style="color:var(--t2)">(saving $' + (discount * count + STAKE_DISCOUNT).toFixed(2) + ')</span>';
                         if (count > 1) html += ' <span style="color:var(--t2)">· ' + count + ' guests</span>';
                         $('#couponPricePrev').html(html).show();
-                        updateSubmitLabel('Pay $' + (final * count).toFixed(0) + ' & register');
+                        updateSubmitLabel('Pay $' + couponTotal.toFixed(0) + ' & register');
                     }
                 } else {
                     lastCouponUnitAmount = null;
