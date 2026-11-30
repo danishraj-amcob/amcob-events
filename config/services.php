@@ -40,4 +40,9 @@ return [
         'api_key'  => env('AMCOB_EVENTS_API_KEY'),
     ],
 
+    'portal' => [
+        'base_url'       => env('PORTAL_API_BASE', 'https://my.amcob.org'),
+        'stake_api_key'  => env('PORTAL_STAKE_API_KEY'),
+    ],
+
 ];

@@ -27,6 +27,7 @@ class EventRegistrationRequest extends FormRequest
         $shared = [
             'ticket_id'       => ['required'],
             'coupon_code'     => ['nullable', 'string', 'max:64'],
+            'stake_token'     => ['nullable', 'string', 'max:128'],
             'card_number'     => ['nullable', 'digits_between:12,19'],
             'card_expiration' => ['nullable', 'regex:/^\d{2}\/?\d{2}$/'],
             'card_cvv'        => ['nullable', 'digits_between:3,4'],
