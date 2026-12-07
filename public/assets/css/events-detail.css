@@ -142,6 +142,7 @@
 
 /* ── Sidebar ──────────────────────────────────────────────────────────── */
 .ev-side{position:sticky;top:84px}
+#register-form,#evFormCard{scroll-margin-top:88px}
 .ev-fc{background:var(--card);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow);overflow:hidden}
 .ev-fc-head{background:linear-gradient(120deg,var(--navy-d),var(--navy) 72%,#3a4b82);color:#fff;padding:18px 22px}
 .ev-fc-head .eyebrow{color:var(--gold-soft);font-size:11px}

@@ -8,6 +8,8 @@ use App\Services\AmcobEventsService;
 use App\Services\PortalStakeService;
 use App\Support\Events\EventDetailNormalizer;
 use App\Support\EventsDiscovery\DiscoveryHomepage;
+use Illuminate\Contracts\Cache\Lock;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -270,37 +272,41 @@ class EventController extends Controller
             ];
         }
 
-        $result = $this->events->register($slug, $payload);
-        $resultData = is_array($result['data'] ?? null) ? $result['data'] : [];
+        $people = $this->registrationPeople($data, $primary);
+        $claim = $this->claimRegistrationCharge($slug, $people, $data['ticket_id']);
+        if ($claim instanceof RedirectResponse) {
+            return $claim;
+        }
 
-        $tickets = [];
-        if (!empty($resultData['tickets']) && is_array($resultData['tickets'])) {
-            $tickets = array_values(array_filter($resultData['tickets'], 'is_array'));
-        } elseif (!empty($resultData['ticket']) && is_array($resultData['ticket'])) {
-            $tickets = [$resultData['ticket']];
+        // Checkout can wait on the payment gateway longer than the default PHP limit.
+        set_time_limit(90);
+
+        try {
+            $result = $this->events->register($slug, $payload);
+            $resultData = is_array($result['data'] ?? null) ? $result['data'] : [];
+
+            $tickets = [];
+            if (!empty($resultData['tickets']) && is_array($resultData['tickets'])) {
+                $tickets = array_values(array_filter($resultData['tickets'], 'is_array'));
+            } elseif (!empty($resultData['ticket']) && is_array($resultData['ticket'])) {
+                $tickets = [$resultData['ticket']];
+            }
+
+            $this->settleRegistrationCharge($claim['logs'], $tickets, $result, $resultData);
+        } catch (\Throwable $e) {
+            $this->settleRegistrationCharge($claim['logs'], [], [
+                'success' => false,
+                'status' => 504,
+                'may_have_charged' => true,
+            ], []);
+            throw $e;
+        } finally {
+            $this->releaseRegistrationLocks($claim['locks']);
         }
 
         $primaryTicket = $tickets[0] ?? null;
         $guestCount = (int) ($resultData['guest_count']
             ?? (!empty($data['guests']) ? count($data['guests']) : 1));
-
-        EventRegistrationLog::create([
-            'event_slug' => $slug,
-            'event_id' => $primaryTicket['event_id'] ?? null,
-            'event_title' => $primaryTicket['event_title'] ?? null,
-            'ticket_id' => $data['ticket_id'],
-            'ticket_name' => $primaryTicket['ticket_name'] ?? null,
-            'email' => $primary['email'] ?? null,
-            'first_name' => $primary['first_name'] ?? null,
-            'last_name' => $primary['last_name'] ?? null,
-            'phone' => $primary['phone'] ?? null,
-            'status' => $result['success'] ? 'confirmed' : 'failed',
-            'amount' => $resultData['payment']['amount'] ?? null,
-            'currency' => $resultData['payment']['currency'] ?? null,
-            'transaction_id' => $resultData['payment']['transaction_id'] ?? null,
-            'check_in_token' => $primaryTicket['check_in_token'] ?? null,
-            'raw_response' => $resultData,
-        ]);
 
         if (!$result['success']) {
             return back()
@@ -339,5 +345,149 @@ class EventController extends Controller
             ->with('registration_ticket', $primaryTicket)
             ->with('registration_tickets', $tickets)
             ->with('registration_guest_count', $guestCount);
+    }
+
+    /**
+     * One row per guest email. A second checkout for any of these emails is
+     * refused while a charge is in flight, confirmed, or may already have settled.
+     *
+     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>  $primary
+     * @return list<array{email: string, first_name: ?string, last_name: ?string, phone: ?string}>
+     */
+    private function registrationPeople(array $data, array $primary): array
+    {
+        $people = [];
+        $guests = (!empty($data['guests']) && is_array($data['guests'])) ? $data['guests'] : [$primary];
+
+        foreach ($guests as $guest) {
+            if (!is_array($guest)) {
+                continue;
+            }
+            $email = strtolower(trim((string) ($guest['email'] ?? '')));
+            if ($email === '' || isset($people[$email])) {
+                continue;
+            }
+            $people[$email] = [
+                'email' => $email,
+                'first_name' => isset($guest['first_name']) ? trim((string) $guest['first_name']) : null,
+                'last_name' => isset($guest['last_name']) ? trim((string) $guest['last_name']) : null,
+                'phone' => isset($guest['phone']) ? trim((string) $guest['phone']) : null,
+            ];
+        }
+
+        return array_values($people);
+    }
+
+    /**
+     * @param  list<array{email: string, first_name: ?string, last_name: ?string, phone: ?string}>  $people
+     * @return array{locks: list<Lock>, logs: list<EventRegistrationLog>}|RedirectResponse
+     */
+    private function claimRegistrationCharge(string $slug, array $people, mixed $ticketId): array|RedirectResponse
+    {
+        if ($people === []) {
+            return back()
+                ->withInput()
+                ->withErrors(['registration' => 'A guest email is required before payment can be taken.']);
+        }
+
+        $locks = [];
+        foreach ($people as $person) {
+            $lock = Cache::lock('event-register:' . sha1($slug . '|' . $person['email']), 90);
+            if (!$lock->get()) {
+                $this->releaseRegistrationLocks($locks);
+
+                return back()
+                    ->withInput()
+                    ->withErrors(['registration' => 'A payment for this email is already being processed. Check your email before trying again so you are not charged twice.']);
+            }
+            $locks[] = $lock;
+        }
+
+        $alreadyCharged = EventRegistrationLog::query()
+            ->where('event_slug', $slug)
+            ->whereIn('email', array_column($people, 'email'))
+            ->whereIn('status', ['confirmed', 'processing', 'uncertain'])
+            ->exists();
+
+        if ($alreadyCharged) {
+            $this->releaseRegistrationLocks($locks);
+
+            return back()
+                ->withInput()
+                ->withErrors(['registration' => 'This email already has a registration or a payment that may still be processing. Check your email before trying again so you are not charged twice.']);
+        }
+
+        $logs = [];
+        foreach ($people as $person) {
+            $logs[] = EventRegistrationLog::create([
+                'event_slug' => $slug,
+                'ticket_id' => $ticketId,
+                'email' => $person['email'],
+                'first_name' => $person['first_name'],
+                'last_name' => $person['last_name'],
+                'phone' => $person['phone'],
+                'status' => 'processing',
+            ]);
+        }
+
+        return ['locks' => $locks, 'logs' => $logs];
+    }
+
+    /**
+     * @param  list<EventRegistrationLog>  $logs
+     * @param  list<array<string, mixed>>  $tickets
+     * @param  array<string, mixed>  $result
+     * @param  array<string, mixed>  $resultData
+     */
+    private function settleRegistrationCharge(array $logs, array $tickets, array $result, array $resultData): void
+    {
+        $statusCode = (int) ($result['status'] ?? 0);
+        if (!empty($result['success'])) {
+            $status = 'confirmed';
+        } elseif ($statusCode >= 400 && $statusCode < 500) {
+            $status = 'failed';
+        } elseif ($statusCode === 504 && empty($result['may_have_charged'])) {
+            $status = 'failed';
+        } else {
+            $status = 'uncertain';
+        }
+
+        $ticketsByEmail = [];
+        foreach ($tickets as $ticket) {
+            $email = strtolower(trim((string) ($ticket['email'] ?? '')));
+            if ($email !== '') {
+                $ticketsByEmail[$email] = $ticket;
+            }
+        }
+
+        foreach ($logs as $index => $log) {
+            $ticket = $ticketsByEmail[$log->email] ?? ($index === 0 ? ($tickets[0] ?? null) : null);
+            $log->update([
+                'event_id' => $ticket['event_id'] ?? null,
+                'event_title' => $ticket['event_title'] ?? null,
+                'ticket_name' => $ticket['ticket_name'] ?? null,
+                'status' => $status,
+                'amount' => $resultData['payment']['amount'] ?? null,
+                'currency' => $resultData['payment']['currency'] ?? null,
+                'transaction_id' => $resultData['payment']['transaction_id'] ?? null,
+                'check_in_token' => $ticket['check_in_token'] ?? null,
+                'raw_response' => $index === 0 ? $resultData : null,
+            ]);
+        }
+    }
+
+    /**
+     * @param  list<Lock>  $locks
+     */
+    private function releaseRegistrationLocks(array $locks): void
+    {
+        foreach ($locks as $lock) {
+            try {
+                $lock->release();
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
     }
 }

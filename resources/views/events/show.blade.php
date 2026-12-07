@@ -63,10 +63,34 @@
         ?? $location['label']
         ?? $location['full_address']
         ?? null;
-    $fullAddress = $location['full_address']
-        ?? implode(', ', array_filter([$venueName, $venueAddress, $venueCity, $venueState, $venueCountry]));
-    $mapsUrl = $fullAddress
-        ? 'https://www.google.com/maps/search/?api=1&query=' . urlencode($fullAddress)
+    $street = trim((string) $venueAddress);
+    $namedVenue = trim((string) $venueName);
+    if ($namedVenue !== '' && $street !== '' && stripos($street, $namedVenue) === 0) {
+        $street = trim(substr($street, strlen($namedVenue)), " \t,");
+    }
+    $addressLineParts = $street !== '' ? [$street] : [];
+    foreach ([$venueCity, $venueState, $venueCountry] as $part) {
+        $part = trim((string) $part);
+        if ($part === '') {
+            continue;
+        }
+        $alreadyShown = strtolower(implode(', ', $addressLineParts));
+        $partShown = $alreadyShown !== '' && str_contains($alreadyShown, strtolower($part));
+        if (!$partShown && preg_match('/united states|^usa$|u\.s\.a/i', $part)) {
+            $partShown = $alreadyShown !== '' && preg_match('/\b(usa|u\.s\.a\.|united states)\b/i', $alreadyShown) === 1;
+        }
+        if ($partShown) {
+            continue;
+        }
+        $addressLineParts[] = $part;
+    }
+    $fullAddress = implode(', ', $addressLineParts);
+    if ($fullAddress === '') {
+        $fullAddress = trim((string) ($location['full_address'] ?? ''));
+    }
+    $mapsQuery = trim(implode(', ', array_filter([$namedVenue, $fullAddress])));
+    $mapsUrl = $mapsQuery !== ''
+        ? 'https://www.google.com/maps/search/?api=1&query=' . urlencode($mapsQuery)
         : null;
 
     // Lowest paid ticket price for hero badge
@@ -1406,7 +1430,7 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
             ticket_id:       { required: true },
             card_number:     { required: { depends: isPaid }, cardNumber: true },
             card_expiration: { required: { depends: isPaid }, cardExpiry: true },
-            card_cvv:        { digits: true, minlength: 3, maxlength: 4 },
+            card_cvv:        { required: { depends: isPaid }, digits: true, minlength: 3, maxlength: 4 },
             coupon_code:     { couponFormat: true, maxlength: 64 },
         };
         var messages = {
@@ -1422,6 +1446,7 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
                 cardExpiry: 'Expiry date is invalid or the card has expired.',
             },
             card_cvv: {
+                required:  'CVV is required.',
                 digits:    'CVV must contain digits only.',
                 minlength: 'CVV must be 3 or 4 digits.',
                 maxlength: 'CVV must be 3 or 4 digits.',
@@ -1494,7 +1519,10 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
             messages: messages,
 
             submitHandler: function (form) {
+                if (form.dataset.submitting === '1') return;
+                form.dataset.submitting = '1';
                 if (ALLOW_MULTI && guestCount() > MAX_GUESTS) {
+                    form.dataset.submitting = '';
                     alert('You can register at most ' + MAX_GUESTS + ' guests for this event.');
                     return;
                 }
@@ -1505,7 +1533,9 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
                 // Strip card number spaces before sending to API
                 var cardEl = document.getElementById('cardNumber');
                 if (cardEl) cardEl.value = cardEl.value.replace(/\s/g, '');
-                $submitBtn.prop('disabled', true).text('Processing…');
+                $submitBtn.prop('disabled', true).text('Processing payment…');
+                var note = form.querySelector('.ev-note');
+                if (note) note.lastChild.textContent = ' Please keep this page open. Do not submit again.';
                 form.submit();
             },
         });
