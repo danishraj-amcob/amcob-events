@@ -204,6 +204,31 @@ class EventController extends Controller
         );
     }
 
+    public function checkRegistration(Request $request, string $slug): \Illuminate\Http\JsonResponse
+    {
+        $email = strtolower(trim((string) $request->input('email', '')));
+
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            return response()->json(['message' => 'A valid email is required.', 'data' => null], 422);
+        }
+
+        $result = $this->events->checkRegistration($slug, $email);
+        $data = is_array($result['data'] ?? null) ? $result['data'] : null;
+
+        if (!$result['success'] || $data === null || !array_key_exists('can_continue', $data)) {
+            return response()->json([
+                'success' => false,
+                'message' => $result['message'] ?? 'Registration could not be checked. Please try again.',
+                'data' => null,
+            ]);
+        }
+
+        return response()->json([
+            'success' => true,
+            'data' => $data,
+        ]);
+    }
+
     public function register(EventRegistrationRequest $request, string $slug)
     {
         $data = $request->validated();
@@ -273,6 +298,11 @@ class EventController extends Controller
         }
 
         $people = $this->registrationPeople($data, $primary);
+        $blocked = $this->alreadyRegisteredResponse($slug, $people);
+        if ($blocked instanceof RedirectResponse) {
+            return $blocked;
+        }
+
         $claim = $this->claimRegistrationCharge($slug, $people, $data['ticket_id']);
         if ($claim instanceof RedirectResponse) {
             return $claim;
@@ -377,6 +407,41 @@ class EventController extends Controller
         }
 
         return array_values($people);
+    }
+
+    /**
+     * Stop before any charge when the email is already on this event.
+     * A failed lookup does not block — the register call remains the fallback.
+     *
+     * @param  list<array{email: string, first_name: ?string, last_name: ?string, phone: ?string}>  $people
+     */
+    private function alreadyRegisteredResponse(string $slug, array $people): ?RedirectResponse
+    {
+        $messages = [];
+
+        foreach ($people as $person) {
+            $result = $this->events->checkRegistration($slug, $person['email']);
+            $data = is_array($result['data'] ?? null) ? $result['data'] : null;
+            if (!$result['success'] || $data === null || !array_key_exists('can_continue', $data)) {
+                continue;
+            }
+            if ($data['can_continue']) {
+                continue;
+            }
+
+            $message = trim((string) ($data['message'] ?? ''));
+            $messages[] = $message !== ''
+                ? $message
+                : 'This email is already registered for this event.';
+        }
+
+        if ($messages === []) {
+            return null;
+        }
+
+        return back()
+            ->withInput()
+            ->withErrors(['registration' => implode(' ', array_values(array_unique($messages)))]);
     }
 
     /**

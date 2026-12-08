@@ -816,6 +816,8 @@
                         <input type="hidden" name="stake_token" value="{{ $stakeDiscount['token'] }}">
                         @endif
 
+                        <div id="regCheckBanner" class="ev-infobox ev-reg-check" hidden role="status" aria-live="polite"></div>
+
                         {{-- Ticket selector --}}
                         <div class="ev-tk-list" id="tkList">
                             @php $firstAvail = true; @endphp
@@ -1120,6 +1122,7 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
     'use strict';
 
     const PREVIEW_URL   = '{{ $slug ? route('events.preview-coupon', $slug) : '' }}';
+    const CHECK_URL     = '{{ $slug ? route('events.check-registration', $slug) : '' }}';
     const CSRF          = '{{ csrf_token() }}';
     const ALLOW_MULTI   = {{ $allowMultipleGuests ? 'true' : 'false' }};
     const MAX_GUESTS    = {{ (int) $maxGuestsPerRegistration }};
@@ -1203,6 +1206,7 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
                 if (guestsList.querySelectorAll('.ev-guest').length <= 1) return;
                 block.remove();
                 reindexGuests();
+                applyRegistrationCheck();
             });
         }
     }
@@ -1403,6 +1407,146 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
     }
     togglePayment();
 
+    // ── Email already registered (member or guest) — before payment ───────────
+    var $form = $('#registrationForm');
+    var registrationChecks = {};
+    var registrationInflight = {};
+
+    function registrationEmails() {
+        var found = [];
+        var seen = {};
+        var inputs = ALLOW_MULTI
+            ? document.querySelectorAll('#guestsList input[name*="[email]"]')
+            : document.querySelectorAll('#emailInput');
+        inputs.forEach(function (input) {
+            var email = input.value.trim().toLowerCase();
+            if (!email || seen[email] || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return;
+            seen[email] = true;
+            found.push(email);
+        });
+        return found;
+    }
+
+    function blockedRegistrationMessages() {
+        var messages = [];
+        registrationEmails().forEach(function (email) {
+            var row = registrationChecks[email];
+            if (!row || row.can_continue !== false) return;
+            messages.push(row.message || "You're already registered for this event.");
+        });
+        return messages.filter(function (message, index) { return messages.indexOf(message) === index; });
+    }
+
+    function applyRegistrationCheck() {
+        var messages = blockedRegistrationMessages();
+        var banner = document.getElementById('regCheckBanner');
+        var blocked = messages.length > 0;
+        var wasBlocked = $form.hasClass('is-reg-blocked');
+        var waiting = !blocked && registrationEmails().some(function (email) {
+            return !!registrationInflight[email];
+        });
+        if (banner) {
+            banner.hidden = !blocked;
+            banner.textContent = blocked ? messages.join('\n') : '';
+        }
+        if ($form.length) $form.toggleClass('is-reg-blocked', blocked);
+        if (blocked && !wasBlocked && banner) {
+            banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        if (!$submitBtn.length) return;
+        if (blocked || ($form[0] && $form[0].dataset.submitting === '1')) {
+            $submitBtn.prop('disabled', true);
+            return;
+        }
+        if (waiting) {
+            $submitBtn.prop('disabled', true).text('Checking registration…').data('checking', 1);
+            return;
+        }
+        $submitBtn.prop('disabled', false);
+        if ($submitBtn.data('checking')) {
+            $submitBtn.data('checking', 0);
+            updateSubmitLabel();
+        }
+    }
+
+    function checkRegistrationEmail(email) {
+        email = String(email || '').trim().toLowerCase();
+        if (!email || !CHECK_URL || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            applyRegistrationCheck();
+            return Promise.resolve();
+        }
+        if (registrationChecks[email]) {
+            applyRegistrationCheck();
+            return Promise.resolve(registrationChecks[email]);
+        }
+        if (registrationInflight[email]) return registrationInflight[email];
+
+        registrationInflight[email] = fetch(CHECK_URL, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'X-CSRF-TOKEN': CSRF,
+            },
+            body: JSON.stringify({ email: email }),
+        })
+        .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
+        .then(function (res) {
+            var payload = res.ok && res.body ? res.body.data : null;
+            if (payload && typeof payload.can_continue === 'boolean') {
+                registrationChecks[email] = {
+                    can_continue: payload.can_continue,
+                    message: payload.message || '',
+                };
+            }
+        })
+        .catch(function () {})
+        .finally(function () {
+            delete registrationInflight[email];
+            applyRegistrationCheck();
+        });
+
+        applyRegistrationCheck();
+        return registrationInflight[email];
+    }
+
+    function watchRegistrationEmail(input) {
+        if (!input || input.dataset.regWatch === '1') return;
+        input.dataset.regWatch = '1';
+        input.addEventListener('input', function () {
+            clearTimeout(input._regTimer);
+            applyRegistrationCheck();
+            input._regTimer = setTimeout(function () { checkRegistrationEmail(input.value); }, 400);
+        });
+        input.addEventListener('blur', function () {
+            clearTimeout(input._regTimer);
+            checkRegistrationEmail(input.value);
+        });
+    }
+
+    function finishRegistrationSubmit(form) {
+        if (iti && phoneEl && phoneEl.value.trim()) {
+            phoneEl.value = iti.getNumber();
+        }
+        var cardEl = document.getElementById('cardNumber');
+        if (cardEl) cardEl.value = cardEl.value.replace(/\s/g, '');
+        $submitBtn.prop('disabled', true).text('Processing payment…');
+        var note = form.querySelector('.ev-note');
+        if (note && note.lastChild) note.lastChild.textContent = ' Please keep this page open. Do not submit again.';
+        form.submit();
+    }
+
+    watchRegistrationEmail(document.getElementById('emailInput'));
+    if (guestsList) {
+        guestsList.querySelectorAll('input[name*="[email]"]').forEach(watchRegistrationEmail);
+        guestsList.addEventListener('focusin', function (e) {
+            if (e.target && e.target.name && e.target.name.indexOf('[email]') !== -1) {
+                watchRegistrationEmail(e.target);
+            }
+        });
+    }
+    registrationEmails().forEach(checkRegistrationEmail);
+
     // Multi-guest UI init (needs updateSubmitLabel)
     if (guestsList) {
         guestsList.querySelectorAll('.ev-guest').forEach(bindGuestBlock);
@@ -1419,12 +1563,12 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
             var block = wrap.firstElementChild;
             guestsList.appendChild(block);
             bindGuestBlock(block);
+            watchRegistrationEmail(block.querySelector('input[name*="[email]"]'));
             reindexGuests();
         });
     }
 
     // ── jQuery Validate ───────────────────────────────────────────────────────
-    var $form = $('#registrationForm');
     if ($form.length) {
         var rules = {
             ticket_id:       { required: true },
@@ -1520,23 +1664,27 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
 
             submitHandler: function (form) {
                 if (form.dataset.submitting === '1') return;
-                form.dataset.submitting = '1';
                 if (ALLOW_MULTI && guestCount() > MAX_GUESTS) {
-                    form.dataset.submitting = '';
                     alert('You can register at most ' + MAX_GUESTS + ' guests for this event.');
                     return;
                 }
-                // E.164 phone number (single-guest mode)
-                if (iti && phoneEl && phoneEl.value.trim()) {
-                    phoneEl.value = iti.getNumber();
-                }
-                // Strip card number spaces before sending to API
-                var cardEl = document.getElementById('cardNumber');
-                if (cardEl) cardEl.value = cardEl.value.replace(/\s/g, '');
-                $submitBtn.prop('disabled', true).text('Processing payment…');
-                var note = form.querySelector('.ev-note');
-                if (note) note.lastChild.textContent = ' Please keep this page open. Do not submit again.';
-                form.submit();
+                form.dataset.submitting = '1';
+                $submitBtn.prop('disabled', true).text('Checking registration…');
+                var emails = registrationEmails();
+                Promise.all(emails.map(checkRegistrationEmail)).then(function () {
+                    if (blockedRegistrationMessages().length) {
+                        form.dataset.submitting = '';
+                        $submitBtn.data('checking', 0);
+                        updateSubmitLabel();
+                        applyRegistrationCheck();
+                        var banner = document.getElementById('regCheckBanner');
+                        if (banner) banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        return;
+                    }
+                    finishRegistrationSubmit(form);
+                }).catch(function () {
+                    finishRegistrationSubmit(form);
+                });
             },
         });
     }

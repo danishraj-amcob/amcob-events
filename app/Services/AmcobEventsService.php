@@ -116,6 +116,19 @@ class AmcobEventsService implements EventsCatalogClient
     }
 
     /**
+     * POST /events/{slug}/check-registration — look up an email before checkout.
+     * This does not charge or enroll. A 200 body is branched on data.can_continue.
+     */
+    public function checkRegistration(string $slug, string $email): array
+    {
+        $response = $this->attempt(fn () => $this->client()->post("/events/{$slug}/check-registration", [
+            'email' => $email,
+        ]));
+
+        return $this->outcome($response, 'Registration could not be checked because the events service did not respond. Please try again.');
+    }
+
+    /**
      * POST /events/{slug}/preview-coupon — validate coupon + preview discounted price.
      */
     public function previewCoupon(string $slug, array $payload): array

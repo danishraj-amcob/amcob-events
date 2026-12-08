@@ -214,6 +214,13 @@
 
 /* Error / info boxes */
 .ev-errbox{background:rgba(220,76,76,.08);border:1px solid rgba(220,76,76,.25);color:#b23030;font-size:13px;border-radius:10px;padding:10px 12px;margin-bottom:14px}
+.ev-reg-check{white-space:pre-line}
+.ev-reg-check[hidden]{display:none!important}
+#registrationForm.is-reg-blocked #tkList,
+#registrationForm.is-reg-blocked #paymentFields,
+#registrationForm.is-reg-blocked #couponWrap,
+#registrationForm.is-reg-blocked #regSubmit,
+#registrationForm.is-reg-blocked .ev-note{display:none!important}
 .ev-infobox{background:rgba(45,60,105,.07);border:1px solid rgba(45,60,105,.2);color:var(--navy);font-size:13px;border-radius:10px;padding:10px 12px;margin-bottom:14px}
 
 /* Success state */

@@ -15,6 +15,7 @@ Route::get('/filters', [EventController::class, 'filterOptions'])->name('filters
 Route::get('/events/cards', [EventController::class, 'cards'])->name('events.cards');
 Route::get('/events/discovery', [EventController::class, 'discovery'])->name('events.discovery');
 Route::post('/{slug}/preview-coupon', [EventController::class, 'previewCoupon'])->middleware('throttle:20,1')->name('events.preview-coupon');
+Route::post('/{slug}/check-registration', [EventController::class, 'checkRegistration'])->middleware('throttle:30,1')->name('events.check-registration');
 Route::post('/{slug}/register', [EventController::class, 'register'])->middleware('throttle:5,1')->name('events.register');
 Route::get('/get-the-app', [HomeController::class, 'index'])->middleware('cache.html')->name('grow-your-business');
 Route::view('/privacy-policy', 'privacy')->middleware('cache.html')->name('privacy');
