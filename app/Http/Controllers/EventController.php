@@ -298,9 +298,12 @@ class EventController extends Controller
         }
 
         $people = $this->registrationPeople($data, $primary);
-        $blocked = $this->alreadyRegisteredResponse($slug, $people);
-        if ($blocked instanceof RedirectResponse) {
-            return $blocked;
+        $gate = $this->gateRegistrationCheckout($slug, $people);
+        if ($gate instanceof RedirectResponse) {
+            return $gate;
+        }
+        if (empty($gate['payment_required'])) {
+            unset($payload['payment']);
         }
 
         $claim = $this->claimRegistrationCharge($slug, $people, $data['ticket_id']);
@@ -410,38 +413,52 @@ class EventController extends Controller
     }
 
     /**
-     * Stop before any charge when the email is already on this event.
-     * A failed lookup does not block — the register call remains the fallback.
+     * Apply check-registration before any charge.
+     * can_continue false stops checkout. payment_required false drops card data
+     * so CRM members register as free guests. A failed lookup does not block.
      *
      * @param  list<array{email: string, first_name: ?string, last_name: ?string, phone: ?string}>  $people
+     * @return array{payment_required: bool}|RedirectResponse
      */
-    private function alreadyRegisteredResponse(string $slug, array $people): ?RedirectResponse
+    private function gateRegistrationCheckout(string $slug, array $people): array|RedirectResponse
     {
         $messages = [];
+        $paymentRequired = false;
+        $sawSuccessfulCheck = false;
 
         foreach ($people as $person) {
             $result = $this->events->checkRegistration($slug, $person['email']);
             $data = is_array($result['data'] ?? null) ? $result['data'] : null;
             if (!$result['success'] || $data === null || !array_key_exists('can_continue', $data)) {
+                $paymentRequired = true;
                 continue;
             }
-            if ($data['can_continue']) {
+
+            $sawSuccessfulCheck = true;
+
+            if (!$data['can_continue']) {
+                $message = trim((string) ($data['message'] ?? ''));
+                $messages[] = $message !== ''
+                    ? $message
+                    : 'This email is already registered for this event.';
                 continue;
             }
 
-            $message = trim((string) ($data['message'] ?? ''));
-            $messages[] = $message !== ''
-                ? $message
-                : 'This email is already registered for this event.';
+            if (!array_key_exists('payment_required', $data) || $data['payment_required'] !== false) {
+                $paymentRequired = true;
+            }
         }
 
-        if ($messages === []) {
-            return null;
+        if ($messages !== []) {
+            return back()
+                ->withInput()
+                ->withErrors(['registration' => implode(' ', array_values(array_unique($messages)))]);
         }
 
-        return back()
-            ->withInput()
-            ->withErrors(['registration' => implode(' ', array_values(array_unique($messages)))]);
+        return [
+            // Unknown lookup keeps payment if the browser sent a card.
+            'payment_required' => $paymentRequired || !$sawSuccessfulCheck,
+        ];
     }
 
     /**

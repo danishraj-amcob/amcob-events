@@ -1352,6 +1352,37 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
     var $payFields = $('#paymentFields');
     var $reqPay    = $('#requiresPayment');
     var $submitBtn = $('#regSubmit');
+    var $form = $('#registrationForm');
+    var registrationChecks = {};
+    var registrationInflight = {};
+
+    function registrationEmails() {
+        var found = [];
+        var seen = {};
+        var inputs = ALLOW_MULTI
+            ? document.querySelectorAll('#guestsList input[name*="[email]"]')
+            : document.querySelectorAll('#emailInput');
+        inputs.forEach(function (input) {
+            var email = input.value.trim().toLowerCase();
+            if (!email || seen[email] || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return;
+            seen[email] = true;
+            found.push(email);
+        });
+        return found;
+    }
+
+    // CRM members may register without a card. Only waive when every current
+    // email has been checked and payment_required is explicitly false.
+    function paymentWaivedByCheck() {
+        var emails = registrationEmails();
+        if (!emails.length) return false;
+        return emails.every(function (email) {
+            var row = registrationChecks[email];
+            return !!row
+                && row.can_continue !== false
+                && row.payment_required === false;
+        });
+    }
 
     function isPaid() { return $reqPay.val() === '1'; }
 
@@ -1366,8 +1397,12 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
     function updateSubmitLabel(override) {
         if (!$submitBtn.length) return;
         if (override !== undefined) { $submitBtn.text(override); return; }
-        var price = totalTicketPrice();
         var count = guestCount();
+        if (paymentWaivedByCheck()) {
+            $submitBtn.text(count > 1 ? ('Confirm registration (' + count + ' guests)') : 'Confirm registration');
+            return;
+        }
+        var price = totalTicketPrice();
         if (price > 0) {
             var label = 'Pay $' + price.toFixed(0) + ' & register';
             if (ALLOW_MULTI && count > 1) label += ' (' + count + ' guests)';
@@ -1390,9 +1425,18 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
         });
     }
 
+    function clearCardFields() {
+        ['cardNumber', 'cardExpiry', 'cardCvv'].forEach(function (id) {
+            var el = document.getElementById(id);
+            if (el) el.value = '';
+        });
+        $('#cardBrandBadge').hide().html('');
+        clearCardValidation();
+    }
+
     function togglePayment() {
         var price = totalTicketPrice();
-        var paid  = price > 0;
+        var paid  = price > 0 && !paymentWaivedByCheck();
         $payFields.toggleClass('ev-is-hidden', !paid);
         $reqPay.val(paid ? '1' : '0');
         // Sync HTML required attribute so browser/AT know these are mandatory when visible
@@ -1400,33 +1444,13 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
             var el = document.getElementById(id);
             if (el) el.required = paid;
         });
+        if (!paid) clearCardFields();
+        else clearCardValidation();
         updateSubmitLabel();
-        // Don't re-validate card fields on ticket change — only clear stale errors.
-        // Card validation should run on blur / submit after the user interacts.
-        clearCardValidation();
     }
     togglePayment();
 
-    // ── Email already registered (member or guest) — before payment ───────────
-    var $form = $('#registrationForm');
-    var registrationChecks = {};
-    var registrationInflight = {};
-
-    function registrationEmails() {
-        var found = [];
-        var seen = {};
-        var inputs = ALLOW_MULTI
-            ? document.querySelectorAll('#guestsList input[name*="[email]"]')
-            : document.querySelectorAll('#emailInput');
-        inputs.forEach(function (input) {
-            var email = input.value.trim().toLowerCase();
-            if (!email || seen[email] || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return;
-            seen[email] = true;
-            found.push(email);
-        });
-        return found;
-    }
-
+    // ── Email check — already registered guest vs free member vs paid guest ───
     function blockedRegistrationMessages() {
         var messages = [];
         registrationEmails().forEach(function (email) {
@@ -1453,6 +1477,7 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
         if (blocked && !wasBlocked && banner) {
             banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }
+        togglePayment();
         if (!$submitBtn.length) return;
         if (blocked || ($form[0] && $form[0].dataset.submitting === '1')) {
             $submitBtn.prop('disabled', true);
@@ -1496,6 +1521,8 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
             if (payload && typeof payload.can_continue === 'boolean') {
                 registrationChecks[email] = {
                     can_continue: payload.can_continue,
+                    payment_required: payload.payment_required,
+                    is_member: !!payload.is_member,
                     message: payload.message || '',
                 };
             }
@@ -1528,9 +1555,14 @@ if (document.getElementById('spkSwiper') && typeof Swiper !== 'undefined') {
         if (iti && phoneEl && phoneEl.value.trim()) {
             phoneEl.value = iti.getNumber();
         }
-        var cardEl = document.getElementById('cardNumber');
-        if (cardEl) cardEl.value = cardEl.value.replace(/\s/g, '');
-        $submitBtn.prop('disabled', true).text('Processing payment…');
+        if (isPaid()) {
+            var cardEl = document.getElementById('cardNumber');
+            if (cardEl) cardEl.value = cardEl.value.replace(/\s/g, '');
+            $submitBtn.prop('disabled', true).text('Processing payment…');
+        } else {
+            clearCardFields();
+            $submitBtn.prop('disabled', true).text('Confirming registration…');
+        }
         var note = form.querySelector('.ev-note');
         if (note && note.lastChild) note.lastChild.textContent = ' Please keep this page open. Do not submit again.';
         form.submit();

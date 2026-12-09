@@ -16,8 +16,6 @@ class EventRegistrationCheckTest extends TestCase
 
     private const SLUG = 'mission-viejo-ca-quarterly-dinner-mixer';
 
-    private const MEMBER_MESSAGE = 'You’re already registered for this event as an AMCOB member — no ticket needed.';
-
     protected function setUp(): void
     {
         parent::setUp();
@@ -39,6 +37,7 @@ class EventRegistrationCheckTest extends TestCase
                     'can_continue' => true,
                     'already_registered' => false,
                     'is_member' => false,
+                    'payment_required' => true,
                     'code' => null,
                     'message' => null,
                 ],
@@ -49,19 +48,21 @@ class EventRegistrationCheckTest extends TestCase
 
         $this->assertTrue($result['success']);
         $this->assertTrue($result['data']['can_continue']);
+        $this->assertTrue($result['data']['payment_required']);
         $this->assertFalse($result['data']['already_registered']);
     }
 
-    public function test_check_endpoint_passes_through_a_member_block(): void
+    public function test_check_endpoint_passes_through_a_member_free_path(): void
     {
         Http::fake([
             '*/events/' . self::SLUG . '/check-registration' => Http::response([
                 'data' => [
-                    'can_continue' => false,
-                    'already_registered' => true,
+                    'can_continue' => true,
+                    'already_registered' => false,
                     'is_member' => true,
-                    'code' => 'member_already_registered',
-                    'message' => self::MEMBER_MESSAGE,
+                    'payment_required' => false,
+                    'code' => null,
+                    'message' => null,
                 ],
             ], 200),
         ]);
@@ -70,9 +71,9 @@ class EventRegistrationCheckTest extends TestCase
             'email' => 'member@example.com',
         ])
             ->assertOk()
-            ->assertJsonPath('data.can_continue', false)
-            ->assertJsonPath('data.code', 'member_already_registered')
-            ->assertJsonPath('data.message', self::MEMBER_MESSAGE);
+            ->assertJsonPath('data.can_continue', true)
+            ->assertJsonPath('data.is_member', true)
+            ->assertJsonPath('data.payment_required', false);
     }
 
     public function test_an_already_registered_email_is_not_sent_to_checkout(): void
@@ -85,6 +86,7 @@ class EventRegistrationCheckTest extends TestCase
                         'can_continue' => false,
                         'already_registered' => true,
                         'is_member' => false,
+                        'payment_required' => true,
                         'code' => 'already_registered',
                         'message' => "You're already registered for this event.",
                     ],
@@ -111,16 +113,17 @@ class EventRegistrationCheckTest extends TestCase
         $this->assertSame(0, EventRegistrationLog::count());
     }
 
-    public function test_a_new_guest_still_reaches_checkout(): void
+    public function test_a_member_registers_without_payment(): void
     {
-        $registerCalls = 0;
-        Http::fake(function ($request) use (&$registerCalls) {
+        $registerPayload = null;
+        Http::fake(function ($request) use (&$registerPayload) {
             if (str_contains($request->url(), '/check-registration')) {
                 return Http::response([
                     'data' => [
                         'can_continue' => true,
                         'already_registered' => false,
-                        'is_member' => false,
+                        'is_member' => true,
+                        'payment_required' => false,
                         'code' => null,
                         'message' => null,
                     ],
@@ -128,7 +131,60 @@ class EventRegistrationCheckTest extends TestCase
             }
 
             if (str_ends_with(rtrim($request->url(), '/'), '/register')) {
-                $registerCalls++;
+                $registerPayload = $request->data();
+
+                return Http::response([
+                    'message' => 'Registration successful.',
+                    'data' => [
+                        'guest_count' => 1,
+                        'payment' => ['status' => 'free', 'amount' => 0],
+                        'ticket' => [
+                            'event_id' => 9,
+                            'email' => 'member@example.com',
+                            'check_in_token' => 'token-member',
+                        ],
+                    ],
+                ], 201);
+            }
+
+            return Http::response(['ok' => true], 200);
+        });
+
+        $this->post(route('events.register', ['slug' => self::SLUG]), [
+            'ticket_id' => 4,
+            'email' => 'member@example.com',
+            'first_name' => 'Sara',
+            'last_name' => 'Ahmed',
+            'card_number' => '4111111111111111',
+            'card_expiration' => '12/30',
+            'card_cvv' => '123',
+        ])->assertRedirect(route('events.show', self::SLUG));
+
+        $this->assertIsArray($registerPayload);
+        $this->assertSame(4, $registerPayload['ticket_id'] ?? null);
+        $this->assertSame('member@example.com', $registerPayload['email'] ?? null);
+        $this->assertArrayNotHasKey('payment', $registerPayload);
+    }
+
+    public function test_a_paid_guest_still_sends_payment(): void
+    {
+        $registerPayload = null;
+        Http::fake(function ($request) use (&$registerPayload) {
+            if (str_contains($request->url(), '/check-registration')) {
+                return Http::response([
+                    'data' => [
+                        'can_continue' => true,
+                        'already_registered' => false,
+                        'is_member' => false,
+                        'payment_required' => true,
+                        'code' => null,
+                        'message' => null,
+                    ],
+                ], 200);
+            }
+
+            if (str_ends_with(rtrim($request->url(), '/'), '/register')) {
+                $registerPayload = $request->data();
 
                 return Http::response([
                     'message' => 'Registration successful.',
@@ -151,8 +207,12 @@ class EventRegistrationCheckTest extends TestCase
             'email' => 'guest@example.com',
             'first_name' => 'Alex',
             'last_name' => 'Guest',
+            'card_number' => '4111111111111111',
+            'card_expiration' => '12/30',
+            'card_cvv' => '123',
         ])->assertRedirect(route('events.show', self::SLUG));
 
-        $this->assertSame(1, $registerCalls);
+        $this->assertIsArray($registerPayload);
+        $this->assertSame('4111111111111111', data_get($registerPayload, 'payment.card.number'));
     }
 }
